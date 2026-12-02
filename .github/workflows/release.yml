@@ -1,0 +1,96 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Tag to release (e.g. v1.0.0). Defaults to the current ref.'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            artifact: IconForge.exe
+          - name: macOS
+            os: macos-latest
+            artifact: IconForge
+          - name: Linux
+            os: ubuntu-latest
+            artifact: IconForge
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Build
+        run: python build.py
+
+      - name: Make binary executable
+        if: runner.os != 'Windows'
+        run: chmod +x dist/IconForge
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IconForge-${{ matrix.name }}
+          path: dist/${{ matrix.artifact }}
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    if: >
+      startsWith(github.ref, 'refs/tags/')
+      || (github.event_name == 'workflow_dispatch' && inputs.tag_name != '')
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: IconForge-*
+          merge-multiple: false
+
+      - name: Stage release assets (unique names per platform)
+        shell: bash
+        run: |
+          mkdir -p stage
+          cp artifacts/IconForge-Windows/IconForge.exe stage/IconForge-windows.exe
+          cp artifacts/IconForge-macOS/IconForge stage/IconForge-macos
+          cp artifacts/IconForge-Linux/IconForge stage/IconForge-linux
+          ls -la stage/
+
+      - name: Create / update GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag_name || github.ref_name }}
+          name: ${{ inputs.tag_name || github.ref_name }}
+          files: stage/*
+          body: |
+            IconForge ${{ github.ref_name }}
+
+            **Windows**: download `IconForge.exe` and run it (no installation)
+            **macOS**: download `IconForge`, `chmod +x IconForge` or right-click → Open
+            **Linux**: download `IconForge`, `chmod +x IconForge`
+
+            See the commit history for changes.
