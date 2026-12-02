@@ -1,10 +1,12 @@
 """Core image loading and ICO/ICNS encoding."""
 
 import io
+import os
 import struct
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from . import config
 
@@ -81,6 +83,7 @@ def load_image(file_path, target_size=None):
 
         with Image.open(file_path) as img:
             img.load()
+            img = ImageOps.exif_transpose(img)
             if img.mode != "RGBA":
                 img = img.convert("RGBA")
             img = img.copy()
@@ -100,22 +103,57 @@ def load_image(file_path, target_size=None):
         raise InvalidImageError(f"Could not read image '{file_path}': {e}") from e
 
 
-def _render_sizes(image, sizes, target_size=None):
-    """Render the source image at each requested size."""
-    if target_size is not None:
-        # SVG was already rasterized at high detail; resize straight away.
-        # If the image is smaller than the target, scale it up slightly.
-        pass
-    frames = {}
-    for size in sizes:
-        size = max(1, int(size))
-        frames[size] = image.resize((size, size), Image.LANCZOS)
-    return frames
+def _normalize_format(output_format):
+    fmt = str(output_format or ".ico").strip().lower()
+    if not fmt.startswith("."):
+        fmt = "." + fmt
+    if fmt not in config.SUPPORTED_OUTPUTS:
+        raise UnsupportedFormatError(f"Unsupported output format: {output_format}")
+    return fmt
+
+
+def _normalize_sizes(sizes, output_format=".ico"):
+    raw_sizes = config.DEFAULT_SIZES if sizes is None else sizes
+    normalized = set()
+    try:
+        for raw in raw_sizes:
+            size = int(raw)
+            if size > 0:
+                normalized.add(size)
+    except (TypeError, ValueError) as e:
+        raise ConversionError(f"Invalid icon size: {e}") from e
+
+    normalized = sorted(normalized)
+    if not normalized:
+        raise ConversionError("No valid sizes selected")
+    if output_format == ".ico":
+        too_large = [s for s in normalized if s > config.ICO_MAX_SIZE]
+        if too_large:
+            raise ConversionError(
+                f"ICO supports sizes up to {config.ICO_MAX_SIZE} px "
+                f"(got {too_large[-1]} px). Use ICNS for larger sizes."
+            )
+    return normalized
+
+
+def _square_frame(image, size):
+    """Scale to fit a square frame without distortion, padding transparent."""
+    size = max(1, int(size))
+    return ImageOps.pad(
+        image,
+        (size, size),
+        method=Image.LANCZOS,
+        color=(0, 0, 0, 0),
+        centering=(0.5, 0.5),
+    )
 
 
 def _write_ico(image, sizes, out_path):
     """Encode ICO from a single source image (resize done by Pillow)."""
-    image.save(
+    # ICO directory entries can only express 1-256 px and Pillow skips sizes
+    # larger than the supplied image, so build one square base at max size.
+    base = _square_frame(image, max(sizes))
+    base.save(
         out_path,
         format="ICO",
         sizes=[(s, s) for s in sizes],
@@ -146,14 +184,11 @@ def _write_icns(frames, out_path):
     """Encode {size: PIL.Image} as a macOS .icns file."""
     body_parts = []
     for size in sorted(frames):
-        snapped = _snap_size(size)
         img = frames[size]
-        if img.size[0] != snapped:
-            img = img.resize((snapped, snapped), Image.LANCZOS)
         buf = io.BytesIO()
         img.save(buf, format="PNG", optimize=True)
         png_data = buf.getvalue()
-        type_code = _ICNS_TYPES[snapped].encode("ascii")
+        type_code = _ICNS_TYPES[size].encode("ascii")
         body_parts.append(type_code + struct.pack(">I", len(png_data) + 8) + png_data)
 
     body = b"".join(body_parts)
@@ -163,14 +198,14 @@ def _write_icns(frames, out_path):
 
 
 def save_icon(image, sizes, out_path, output_format=".ico"):
-    output_format = output_format.lower()
-    sizes = sorted({int(s) for s in sizes if int(s) > 0})
+    output_format = _normalize_format(output_format)
+    sizes = _normalize_sizes(sizes, output_format)
 
     if output_format == ".icns":
         frames = {}
         for size in sizes:
             target = _snap_size(size)
-            frames[target] = image.resize((target, target), Image.LANCZOS)
+            frames[target] = _square_frame(image, target)
         _write_icns(frames, out_path)
     else:
         _write_ico(image, sizes, out_path)
@@ -180,17 +215,12 @@ def save_icon(image, sizes, out_path, output_format=".ico"):
 def convert_any(input_path, output_path=None, sizes=None,
                 output_format=".ico", target_size=None):
     """Load -> resize -> encode. Returns (output_path, resolved_sizes)."""
-    output_format = output_format.lower()
-    if output_format not in (".ico", ".icns"):
-        output_format = ".ico"
-
-    sizes = sorted({int(s) for s in (sizes or config.DEFAULT_SIZES) if int(s) > 0})
-    if not sizes:
-        raise ConversionError("No valid sizes selected")
+    output_format = _normalize_format(output_format)
+    sizes = _normalize_sizes(sizes, output_format)
 
     input_path = Path(input_path)
     if output_path is None:
-        output_path = input_path.with_suffix("." + output_format.lstrip("."))
+        output_path = input_path.with_suffix(output_format)
     output_path = Path(output_path)
 
     image = load_image(input_path, target_size=max(sizes))
@@ -198,3 +228,77 @@ def convert_any(input_path, output_path=None, sizes=None,
     save_icon(image, sizes, output_path, output_format)
 
     return str(output_path), resolved
+
+
+@dataclass
+class BatchResult:
+    """Outcome of converting one image in a batch."""
+
+    input_path: str
+    output_path: str
+    sizes: list = field(default_factory=list)
+    error: str = ""
+
+    @property
+    def ok(self):
+        return not self.error
+
+
+def _path_key(path):
+    """Normalized path key so collisions are detected case-insensitively."""
+    try:
+        return os.path.normcase(os.path.abspath(os.fspath(path)))
+    except (OSError, ValueError):
+        return os.path.normcase(str(path))
+
+
+def plan_output_paths(input_paths, output_format=".ico"):
+    """Pick an output path beside each source without clobbering inputs.
+
+    Existing files are overwritten as before, but outputs never overwrite a
+    file that is also part of the same batch, and two inputs that would map to
+    the same output (e.g. icon.png + icon.jpg) get a " (2)" suffix.
+    """
+    output_format = _normalize_format(output_format)
+    input_paths = [Path(p) for p in input_paths]
+
+    reserved = {_path_key(path) for path in input_paths}
+    used = set()
+    plans = []
+
+    for input_path in input_paths:
+        base = input_path.with_suffix(output_format)
+        candidate = base
+        counter = 2
+        while _path_key(candidate) in reserved or _path_key(candidate) in used:
+            candidate = base.with_name(f"{base.stem} ({counter}){base.suffix}")
+            counter += 1
+        used.add(_path_key(candidate))
+        plans.append((input_path, candidate))
+
+    return plans
+
+
+def convert_batch(input_paths, sizes=None, output_format=".ico", progress=None):
+    """Convert multiple images, capturing per-file failures.
+
+    ``progress`` is called as ``progress(index, total, input_path)`` before
+    each file is converted (index is 1-based). Returns a list of BatchResult.
+    """
+    output_format = _normalize_format(output_format)
+    sizes = _normalize_sizes(sizes, output_format)
+    plans = plan_output_paths(input_paths, output_format)
+
+    results = []
+    total = len(plans)
+    for index, (input_path, output_path) in enumerate(plans, 1):
+        if progress is not None:
+            progress(index, total, str(input_path))
+        try:
+            out_path, resolved = convert_any(
+                input_path, output_path, sizes, output_format
+            )
+            results.append(BatchResult(str(input_path), out_path, list(resolved)))
+        except Exception as e:
+            results.append(BatchResult(str(input_path), str(output_path), [], str(e)))
+    return results

@@ -52,7 +52,7 @@ def render_app_icon():
     kind = platform_kind()
     if kind == "win":
         img.save(ASSETS / "app_icon.ico", format="ICO",
-                 sizes=[(s, s) for s in [16, 32, 48, 64, 128, 256, 512]],
+                 sizes=[(s, s) for s in [16, 32, 48, 64, 128, 256]],
                  bitmap_format="png", optimize=True)
         print("  [icon] regenerated app_icon.ico")
     if kind == "mac":

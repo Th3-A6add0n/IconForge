@@ -1,11 +1,17 @@
 """Application configuration constants."""
 
 APP_NAME = "IconForge"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_DESCRIPTION = "Image to ICO/ICNS Converter"
 
+# ICO directory entries cannot express sizes above 256 px.
+ICO_MAX_SIZE = 256
+
 # Standard icon sizes (px) offered in the UI, small -> large
-ICO_SIZES = [16, 20, 24, 32, 48, 64, 72, 96, 128, 144, 152, 256, 512]
+ICO_SIZES = [16, 20, 24, 32, 48, 64, 72, 96, 128, 144, 152, 256]
+# ICNS can embed sizes larger than ICO's 256 px directory limit.
+ICNS_SIZES = [16, 32, 48, 64, 128, 256, 512]
+UI_SIZES = sorted(set(ICO_SIZES) | set(ICNS_SIZES))
 
 # Presets: name -> list of sizes
 SIZE_PRESETS = {
@@ -36,7 +42,7 @@ SUPPORTED_EXTENSIONS = {
 
 SUPPORTED_OUTPUTS = {
     ".ico": "Windows Icon (.ico)",
-    ".icns": "MacOS Icon (.icn)",
+    ".icns": "macOS Icon (.icns)",
 }
 
 # Max image dimension when loading non-SVG images (px). Larger images are
