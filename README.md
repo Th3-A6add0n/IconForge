@@ -1,6 +1,6 @@
 # ⚠️ CuckCoded Project ⚠️
 
-# <img src="https://raw.githubusercontent.com/Th3-A6add0n/IconForge/refs/heads/main/assets/app_icon.png" alt="Alt Text" height="50"> IconForge — Image to ICO / ICNS Converter
+# <img src="https://raw.githubusercontent.com/Th3-A6add0n/IconForge/8336ca705b59684765123c8b797343d06516d8184b69767b174dd3073f921a70/assets/app_icon.svg" alt="Alt Text" height="60"> IconForge — Image to ICO / ICNS Converter
 
 A small, portable desktop app that turns one or many images into multi-resolution
 **Windows ICO** or **macOS ICNS** icons — with full SVG vector support.
